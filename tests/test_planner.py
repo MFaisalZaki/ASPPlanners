@@ -1109,3 +1109,33 @@ def test_an_unstated_initial_value_is_read_as_false_by_solver_and_validator(nume
     assert_plan_is_over_original_problem(problem, result.plan)
     # the caller's problem is untouched -- completing it happened on a copy
     assert feature in problem.kind.features
+
+
+@pytest.mark.parametrize("as_one_expression", [False, True])
+def test_two_goal_disjunctions_are_two_groups(as_one_expression):
+    """Each disjunctive goal is a group of its own, whether the goals are added
+    one by one or as one conjunction. Only `a` and `d` can be made true: the
+    goals `a or b` and `c or d` are then both reachable, while `(a and c) or
+    (b and d)`, which the two groups merged by position would ask for, is not."""
+    from unified_planning.shortcuts import And, Fluent, Or
+
+    a, b, c, d = (Fluent(name) for name in "abcd")
+    problem = Problem("two_goal_disjunctions")
+    for fluent in (a, b, c, d):
+        problem.add_fluent(fluent, default_initial_value=False)
+    for fluent in (a, d):
+        action = InstantaneousAction(f"set_{fluent.name}")
+        action.add_effect(fluent, True)
+        problem.add_action(action)
+    if as_one_expression:
+        problem.add_goal(And(Or(a, b), Or(c, d)))
+    else:
+        problem.add_goal(Or(a, b))
+        problem.add_goal(Or(c, d))
+
+    with OneshotPlanner(name="PLASPPlanner", params={"max_horizon": 4}) as planner:
+        result = planner.solve(problem)
+
+    assert result.status == Status.SOLVED_SATISFICING, [str(m) for m in result.log_messages or []]
+    assert sorted(ai.action.name for ai in result.plan.actions) == ["set_a", "set_d"]
+    assert_plan_is_over_original_problem(problem, result.plan)

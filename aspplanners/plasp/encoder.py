@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass, field
 from fractions import Fraction
-from itertools import chain
 from math import gcd
 
 from unified_planning.engines.compilers.utils import replace_action
@@ -350,8 +349,11 @@ class PLASPEncoder:
         # false value directly instead of a task needing a mirror fluent.
         asp_actions = [(ASPAction(action, static_fluent_names, guard, numeric_context), guard)
                        for action, guard in asp_actions]
-        goal_terms = list(chain.from_iterable(
-            self._generate_asp_goal_state(g, numeric_context) for g in new_problem.goals))
+        # The goals are numbered across all of them: a disjunction is a group
+        # named by its number, and two goals added one by one must not share one.
+        goal_terms = []
+        for g in new_problem.goals:
+            goal_terms += self._generate_asp_goal_state(g, numeric_context, len(goal_terms))
         negated_fluents = set().union(*(a.negated_fluents for a, _guard in asp_actions)) \
             if asp_actions else set()
         negated_fluents |= {g.fluent_name for g in goal_terms
@@ -478,7 +480,7 @@ class PLASPEncoder:
                 _add_effect(fixed_action, eff, timing)
         return fixed_action
 
-    def _generate_asp_goal_state(self, goal_state, context=None):
+    def _generate_asp_goal_state(self, goal_state, context=None, first=0):
         goal_predicates = [goal_state] if goal_state.node_type != OperatorKind.AND else goal_state.args
         ret_goals = []
         for g in goal_predicates:
@@ -493,7 +495,7 @@ class PLASPEncoder:
             for atom in flatten_atoms(parseexpr(g) if context is None
                                       else parseexpr(g, context=context)):
                 if isinstance(atom, ASPDisjunction):
-                    ret_goals.append(ASPGoalDisjunction(atom, len(ret_goals)))
+                    ret_goals.append(ASPGoalDisjunction(atom, first + len(ret_goals)))
                 elif isinstance(atom, ASPNumComparison):
                     # A comparison nested under an `and`/`not` the check above
                     # did not see the top of; still a numGoal.
