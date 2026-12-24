@@ -343,17 +343,19 @@ class TIMTypeInferenceCompiler(Engine):
         for cname in set(cluster_for_props.values()):
             type_objs[cname] = UserType(cname, father=type_objs[ROOT])
 
-        def position_type(pos: Tuple[str, int]) -> str:
-            cs = pos_clusters.get(pos)
-            if not cs:
-                return ROOT
-            return next(iter(cs)) if len(cs) == 1 else ROOT
-
         # Action parameter types: intersection of position cluster sets across
-        # every position the parameter occurs in. If the intersection narrows
-        # to a single cluster, that's the tight type; otherwise fall back to
-        # the root.
+        # the positions the parameter occurs in *in an atom the action needs to
+        # be true*, i.e. a positive conjunct of its precondition. Only there
+        # does an applicable binding put the object in a reachable atom. An
+        # atom under a negation or a disjunction, in the condition of an effect
+        # or in an effect itself may never be true of the object: `when (z ?x)`
+        # says nothing about which objects ?x ranges over. If the intersection
+        # narrows to a single cluster, that's the tight type; otherwise fall
+        # back to the root.
         action_param_pos: Dict[str, Dict[str, Set[Tuple[str, int]]]] = {}
+        # Every position a parameter occurs in at all, with its action: the
+        # type of a position has to admit each of them.
+        occupants: Dict[Tuple[str, int], Set[Tuple[str, str]]] = defaultdict(set)
         for action in problem.actions:
             if not isinstance(action, InstantaneousAction):
                 raise NotImplementedError(
@@ -370,7 +372,18 @@ class TIMTypeInferenceCompiler(Engine):
                 _collect(eff.value, param_pos, sink_obj_pos, eq_groups)
                 if eff.condition is not None:
                     _collect(eff.condition, param_pos, sink_obj_pos, eq_groups)
-            action_param_pos[action.name] = dict(param_pos)
+            for pname, positions in param_pos.items():
+                for pos in positions:
+                    occupants[pos].add((action.name, pname))
+            needed: Dict[str, Set[Tuple[str, int]]] = defaultdict(set)
+            conjuncts = list(action.preconditions)
+            while conjuncts:
+                pre = conjuncts.pop()
+                if pre.is_and():
+                    conjuncts.extend(pre.args)
+                elif pre.is_fluent_exp():
+                    _collect(pre, needed, sink_obj_pos, eq_groups)
+            action_param_pos[action.name] = dict(needed)
 
         def param_type(action_name: str, param_name: str) -> str:
             positions = action_param_pos.get(action_name, {}).get(param_name, set())
@@ -385,6 +398,14 @@ class TIMTypeInferenceCompiler(Engine):
             if inter and len(inter) == 1:
                 return next(iter(inter))
             return ROOT
+
+        def position_type(pos: Tuple[str, int]) -> str:
+            cs = pos_clusters.get(pos)
+            if not cs or len(cs) != 1:
+                return ROOT
+            leaf = next(iter(cs))
+            # A parameter of a wider type that stands here widens the position.
+            return leaf if all(param_type(a, p) == leaf for a, p in occupants[pos]) else ROOT
 
         # ---- rebuild new typed problem ----
         new = Problem(problem.name)
