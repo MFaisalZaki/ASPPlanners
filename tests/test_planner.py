@@ -1139,3 +1139,45 @@ def test_two_goal_disjunctions_are_two_groups(as_one_expression):
     assert result.status == Status.SOLVED_SATISFICING, [str(m) for m in result.log_messages or []]
     assert sorted(ai.action.name for ai in result.plan.actions) == ["set_a", "set_d"]
     assert_plan_is_over_original_problem(problem, result.plan)
+
+
+@pytest.mark.parametrize("where", ["effect_condition", "negative_precondition", "delete", "disjunct"])
+def test_a_parameter_ranges_over_objects_its_atoms_are_never_true_of(where):
+    """`z` is true of `a` only and never changes, and `mark ?x` mentions `(z ?x)`
+    without needing it: in the condition of an effect, under a negation, as a
+    delete, or as one side of a disjunction. `mark b` is then applicable, and it
+    is the only plan, because `mark a` makes `q` true or is not applicable. Type
+    inference must not narrow ?x to the objects that `z` is true of."""
+    from unified_planning.shortcuts import Fluent, Or
+
+    thing = UserType("thing")
+    z, q, done = Fluent("z", BoolType(), x=thing), Fluent("q"), Fluent("done")
+    mark = InstantaneousAction("mark", x=thing)
+    x = mark.parameter("x")
+    mark.add_effect(done, True)
+    if where == "effect_condition":
+        mark.add_effect(q, True, condition=z(x))
+    elif where == "negative_precondition":
+        mark.add_precondition(Not(z(x)))
+    elif where == "delete":
+        mark.add_effect(z(x), False)
+        mark.add_effect(q, True, condition=z(x))
+    else:
+        mark.add_precondition(Or(Not(z(x)), q))
+
+    problem = Problem("static_atom_of_a_parameter")
+    for fluent in (z, q, done):
+        problem.add_fluent(fluent, default_initial_value=False)
+    a, b = Object("a", thing), Object("b", thing)
+    problem.add_objects([a, b])
+    problem.add_action(mark)
+    problem.set_initial_value(z(a), True)
+    problem.add_goal(done)
+    problem.add_goal(Not(q))
+
+    with OneshotPlanner(name="PLASPPlanner", params={"max_horizon": 3}) as planner:
+        result = planner.solve(problem)
+
+    assert result.status == Status.SOLVED_SATISFICING, [str(m) for m in result.log_messages or []]
+    assert [str(ai) for ai in result.plan.actions] == ["mark(b)"]
+    assert_plan_is_over_original_problem(problem, result.plan)
